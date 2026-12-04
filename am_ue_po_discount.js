@@ -92,5 +92,30 @@ define(['N/runtime', 'N/log', 'N/search'], (runtime, log, search) => {
         if (existing.replace(/\s+/g,' ').toUpperCase().includes(note)) return;
         rec.setValue({fieldId:'custbody_ace_po_instruction',value:existing + (existing ? '\n' : '') + note});
     }
-    return {beforeSubmit};
+    // Display saved amounts only. This does not change PO values or discount logic.
+    const beforeLoad = context => {
+        if (context.type !== 'view') return;
+        try {
+            const rec = context.newRecord;
+            const item = runtime.getCurrentScript().getParameter({name:'custscript_po_discount_item'});
+            if (!item) return;
+            let discount = 0;
+            for (let i=0; i<rec.getLineCount({sublistId:'item'}); i++) {
+                if (String(rec.getSublistValue({sublistId:'item',fieldId:'item',line:i})) === String(item))
+                    discount += Number(rec.getSublistValue({sublistId:'item',fieldId:'amount',line:i}) || 0);
+            }
+            const net = Number(rec.getValue({fieldId:'subtotal'}) || 0);
+            const tax = Number(rec.getValue({fieldId:'taxtotal'}) || 0);
+            const finalTotal = Number(rec.getValue({fieldId:'total'}) || 0);
+            if (![discount,net,tax,finalTotal].every(Number.isFinite)) return;
+            const money = n => n.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+            const escape = s => String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+            const currency = escape(rec.getText({fieldId:'currency'}));
+            const row = (label,value,bold) => '<tr><td style="padding:6px 14px">'+label+'</td><td style="padding:6px 14px;text-align:right;'+(bold?'font-weight:bold':'')+'">'+money(value)+'</td></tr>';
+            const field = context.form.addField({id:'custpage_am_saved_amount_summary',type:'inlinehtml',label:'Purchase order amount summary'});
+            field.defaultValue = '<div style="margin:8px 0;max-width:480px;border:1px solid #d5dde5;border-radius:4px;background:#fff"><div style="padding:10px 14px;background:#eef3f8;font-weight:bold">Purchase order amounts'+(currency?' — '+currency:'')+'</div><table style="width:100%;border-collapse:collapse">'+row('Subtotal before PO header discount',net-discount)+row('PO header discount',discount)+row('Subtotal after PO header discount',net)+row('Tax',tax)+row('Final total',finalTotal,true)+'</table></div>';
+            context.form.insertField({field:field,nextfield:'memo'});
+        } catch(e) { log.error({title:'PO amount summary display failed',details:e}); }
+    };
+    return {beforeSubmit, beforeLoad};
 });
