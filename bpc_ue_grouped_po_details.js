@@ -63,15 +63,38 @@ define(['N/search', 'N/record', 'N/log', 'N/ui/serverWidget', 'N/url', 'N/file']
         // Header memo must come from mainline; MAX(memo) across item rows can
         // select an item description instead of the transaction header memo.
         var headerMemos = {};
+        var quoteNames = {};
+        var sourceQuotes = {};
+        function quoteName(quoteId) {
+            if (!quoteId) return '';
+            var key = String(quoteId);
+            if (!Object.prototype.hasOwnProperty.call(quoteNames, key)) {
+                var quote = search.lookupFields({type:'customrecord_ace_aq_quote', id:key, columns:['name']});
+                quoteNames[key] = String(quote.name || '').trim();
+            }
+            return quoteNames[key];
+        }
         search.create({type: 'purchaseorder', filters: [
             ['mainline','is','T'], 'AND', ['internalid','anyof',poIds]
-        ], columns: ['internalid','memo','custbody_ace_po_instruction','createdfrom','custbody_am_created_frrom_so']}).run().each(function (row) {
+        ], columns: ['internalid','memo','custbody_ace_po_instruction','createdfrom','custbody_am_created_frrom_so','custbody_ace_aq_ord_quote_id']}).run().each(function (row) {
             var memo = row.getValue('memo') || '';
             var instructions = row.getValue('custbody_ace_po_instruction') || '';
             var so = row.getText ? String(row.getText('custbody_am_created_frrom_so') || '').trim() : '';
             var sourceText = row.getText ? String(row.getText('createdfrom') || '') : '';
             if (!so && /^Sales Order\b/i.test(sourceText)) so = sourceText;
-            headerMemos[String(row.id)] = {memo:memo, instructions:instructions, salesOrder:so};
+            var quoteId = row.getValue('custbody_ace_aq_ord_quote_id') || '';
+            var soId = row.getValue('custbody_am_created_frrom_so') ||
+                (/^Sales Order\b/i.test(sourceText) ? row.getValue('createdfrom') : '');
+            if (!quoteId && soId) {
+                var sourceKey = String(soId);
+                if (!Object.prototype.hasOwnProperty.call(sourceQuotes, sourceKey)) {
+                    var source = search.lookupFields({type:'salesorder', id:sourceKey, columns:['custbody_ace_aq_ord_quote_id']});
+                    var reference = source.custbody_ace_aq_ord_quote_id || [];
+                    sourceQuotes[sourceKey] = reference.length ? reference[0].value : '';
+                }
+                quoteId = sourceQuotes[sourceKey];
+            }
+            headerMemos[String(row.id)] = {memo:memo, instructions:instructions, salesOrder:so, quoteName:quoteName(quoteId)};
             return true;
         });
 
@@ -100,7 +123,10 @@ define(['N/search', 'N/record', 'N/log', 'N/ui/serverWidget', 'N/url', 'N/file']
             var header = headerMemos[String(result.getValue({name:'internalid', summary:search.Summary.GROUP}))] || {};
             var memo = result.getValue({name:'custbody_vendor_memo',summary:search.Summary.MAX}) || header.memo || '';
             if (header.instructions && memo.indexOf(header.instructions) < 0) memo += (memo ? '\n' : '') + header.instructions;
-            if (header.salesOrder && memo.indexOf(header.salesOrder) < 0) memo += (memo ? '\n' : '') + 'Mark for: ' + header.salesOrder;
+            if (header.quoteName) {
+                var markFor = 'Mark unit for: ' + header.quoteName;
+                if (memo.indexOf(markFor) < 0) memo += (memo ? '\n' : '') + markFor;
+            }
             details.purchaseOrders.push({
                 poInternalId: result.getValue({ name: 'internalid', summary: search.Summary.GROUP }) || '',
                 poNumber: result.getValue({ name: 'tranid', summary: search.Summary.MAX }) || '',
